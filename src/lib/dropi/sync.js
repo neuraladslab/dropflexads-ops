@@ -32,8 +32,11 @@ const msg = (e) => (e instanceof DropiError ? { code: e.code, message: e.message
  */
 export const syncWindow = async (uid, { from = null, to = null, full = false } = {}) => {
   const inicio = (await getSetting(uid, 'op_from')) || OPERACION_INICIO
-  const [c] = await sql`SELECT last_sync_ok_at FROM dropi_connections WHERE owner_id = ${uid}`
-  const [hay] = await sql`SELECT 1 AS x FROM card_transactions WHERE owner_id = ${uid} LIMIT 1`
+  const [c] = await sql`SELECT last_sync_ok_at, (card_id_enc IS NULL) AS sin_tarjeta FROM dropi_connections WHERE owner_id = ${uid}`
+  // ¿Ya hay datos? Con tarjeta se mira la tarjeta (como siempre); sin tarjeta, la billetera.
+  const [hay] = c && c.sin_tarjeta
+    ? await sql`SELECT 1 AS x FROM wallet_movements WHERE owner_id = ${uid} LIMIT 1`
+    : await sql`SELECT 1 AS x FROM card_transactions WHERE owner_id = ${uid} LIMIT 1`
   return calcularVentana({ hoy: todayCO(), inicioOperacion: inicio, ultimaSyncDia: c && c.last_sync_ok_at ? diaBogota(c.last_sync_ok_at) : null, hayDatos: !!hay, from, to, completo: full })
 }
 
@@ -70,6 +73,16 @@ export async function syncCardTransactions(uid, { budgetMs = SYNC_BUDGET_MS, ip 
     if (!c) return { ok: false, error: { code: 'no_connection', message: 'Todavía no conectaste tu cuenta de Dropi.', seconds: 0 } }
     const wait = c.last_sync_at ? Math.max(1, Math.ceil(MIN_SYNC_INTERVAL_S - (Date.now() - new Date(c.last_sync_at).getTime()) / 1000)) : 5
     return { ok: false, skipped: true, error: { code: 'busy', message: 'Ya se está sincronizando o se sincronizó hace un momento. Espera un poco.', seconds: wait } }
+  }
+  // Sin tarjeta configurada (es opcional): no se lee nada de la tarjeta. Solo se calcula la ventana para billetera y pedidos y se suelta la reserva.
+  // La sincronización se da por BUENA (last_sync_ok_at) solo cuando la billetera sale bien: lo marca `marcarSyncSinTarjeta` (si no, la ventana
+  // incremental avanzaría sin haber leído nada y quedarían días sin traer).
+  if (!claim[0].card_id_enc) {
+    let win
+    try { win = await syncWindow(uid, { from, to, full: full || replace }) } finally {
+      await sql`UPDATE dropi_connections SET sync_started_at = NULL, last_sync_at = NOW(), next_page = NULL, updated_at = NOW() WHERE owner_id = ${uid}`
+    }
+    return { ok: true, sinTarjeta: true, replaced: false, pages: 0, inserted: 0, updated: 0, unchanged: 0, invalid: 0, window: win, incomplete: false, detail: null }
   }
   // Con la sincronización ya reservada, cualquier fallo antes de empezar a leer debe SOLTAR la reserva: si no, la pantalla queda «sincronizando» hasta que venza el candado.
   let cardId, win
@@ -171,4 +184,11 @@ export async function syncCardTransactions(uid, { budgetMs = SYNC_BUDGET_MS, ip 
   const replaced = replace && !err && !incomplete && rows.length > 0
   const summary = { replaced, pages, inserted: imp.inserted, updated: imp.updated, unchanged: imp.duplicated, invalid: imp.invalid, window: win, incomplete, detail }
   return err ? { ok: false, ...summary, error: msg(err) } : { ok: true, ...summary }
+}
+
+/** Cierre de una sincronización SIN tarjeta: con la billetera bien, queda como sincronización buena; si falló, se guarda el motivo (la espera ya la puso la billetera). */
+export async function marcarSyncSinTarjeta(uid, wallet) {
+  if (wallet && wallet.ok) await sql`UPDATE dropi_connections SET last_sync_ok_at = NOW(), state = CASE WHEN state <> 'reauth' THEN 'ok' ELSE state END, fail_count = 0,
+                                       cooldown_until = NULL, last_error = NULL, updated_at = NOW() WHERE owner_id = ${uid}`
+  else await sql`UPDATE dropi_connections SET last_error = ${String((wallet && wallet.error && wallet.error.message) || 'No se pudo sincronizar la billetera.').slice(0, 160)}, updated_at = NOW() WHERE owner_id = ${uid}`
 }

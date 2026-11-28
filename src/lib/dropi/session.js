@@ -16,6 +16,8 @@ import { currentCode } from '@/lib/auth/totp.mjs'
 import { clearFailures, lockedSeconds, recordFailure, throttleKey } from '@/lib/auth/session'
 import { BLOCK_BACKOFF_S, CARD_ID_RE, MIN_LOGIN_INTERVAL_S, NETWORK_BACKOFF_S, PAGE_SIZE, publicIp } from './config.mjs'
 import { DropiError, dropiRequest } from './client'
+import { userIdOf, walletPath } from './rutas.mjs'
+import { hoyBogota } from '@/domain/fechas.ts'
 
 const aad = (uid, field) => `dropi:${uid}:${field}`
 export const enc = (uid, field, v) => encryptSecret(String(v), aad(uid, field))
@@ -182,7 +184,8 @@ export async function invalidateToken(uid) {
 }
 
 /**
- * Conecta (o reconecta) la cuenta: un solo login de prueba y una lectura de la primera página para comprobar el ID de la tarjeta.
+ * Conecta (o reconecta) la cuenta: un solo login de prueba y una lectura para comprobar el acceso: la primera página de la tarjeta si se dio su ID,
+ * o la billetera de hoy si no (la tarjeta es OPCIONAL: sin ella se sincronizan billetera y pedidos, y el módulo «Dropi · Tarjeta» queda deshabilitado).
  * Solo si ambos salen bien se guardan las credenciales (cifradas). Con `totp` (clave del autenticador) queda en modo automático; sin ella, en modo
  * «código a mano» y hace falta `otp` (el código de ahora). Tope de 3 intentos FALLIDOS por hora y usuario, y reserva por usuario (nunca dos a la vez).
  */
@@ -190,7 +193,7 @@ export async function connectDropi(uid, { email, password, totp, otp, cardId }, 
   const key = throttleKey('dropiconnect', String(uid))
   const wait = await lockedSeconds([key])
   if (wait > 0) throw new DropiError('cooldown', 'Demasiados intentos de conexión con Dropi. Espera antes de volver a intentarlo.', { seconds: wait })
-  if (!CARD_ID_RE.test(cardId)) throw new DropiError('unexpected', 'El ID de la tarjeta no tiene el formato esperado (car_…).')
+  if (cardId && !CARD_ID_RE.test(cardId)) throw new DropiError('unexpected', 'El ID de la tarjeta no tiene el formato esperado (car_…).')
   if (!totp && !OTP_RE.test(String(otp))) throw new DropiError('need_otp', friendly.need_otp)
   // Antes de gastar un login (y un código de 6 dígitos que no se puede reutilizar) se comprueba que la base está al día con el modo elegido.
   if (!totp) {
@@ -210,13 +213,21 @@ export async function connectDropi(uid, { email, password, totp, otp, cardId }, 
   if (!(await acquireLease(uid))) throw new DropiError('cooldown', 'Ya se está conectando con Dropi. Espera unos segundos.', { seconds: 10 })
   try {
     const r = await loginRequest({ email, password, totp: totp || null }, { lastStep: cur?.last_login_step ?? null, ip, otp })
-    // Comprobación de la tarjeta con la misma sesión (una petición, como abrir la pantalla en Dropi).
-    const page = await dropiRequest('GET', `/api/credit-cards/list-card-transactions/${cardId}/1/${PAGE_SIZE}`, { token: r.token })
-    if (page.status !== 200) throw new DropiError('unexpected', 'Dropi no devolvió los movimientos de esa tarjeta. Revisa el ID de la tarjeta.', { status: page.status })
+    // Comprobación con la misma sesión (una petición, como abrir la pantalla en Dropi): la tarjeta si se dio su ID; si no, la billetera de hoy.
+    let page
+    if (cardId) {
+      page = await dropiRequest('GET', `/api/credit-cards/list-card-transactions/${cardId}/1/${PAGE_SIZE}`, { token: r.token })
+      if (page.status !== 200) throw new DropiError('unexpected', 'Dropi no devolvió los movimientos de esa tarjeta. Revisa el ID de la tarjeta.', { status: page.status })
+    } else {
+      const userId = userIdOf(r.token), hoy = hoyBogota()
+      if (!userId) throw new DropiError('unexpected', 'No pude identificar tu usuario de Dropi para leer la billetera.')
+      page = await dropiRequest('GET', walletPath({ userId, start: 0, from: hoy, until: hoy, size: 1 }), { token: r.token })
+      if (page.status !== 200) throw new DropiError('unexpected', 'Dropi no devolvió la billetera de esa cuenta.', { status: page.status })
+    }
     try { JSON.parse(page.text) } catch { throw new DropiError('unexpected', 'Dropi devolvió una respuesta que no se puede leer.') }
     await sql`
       INSERT INTO dropi_connections (owner_id, email_enc, password_enc, totp_enc, card_id_enc, email_hint, card_hint, token_enc, token_exp, state, fail_count, cooldown_until, last_login_at, last_login_step, last_sync_at, last_sync_ok_at, next_page, last_error)
-      VALUES (${uid}, ${enc(uid, 'email', email)}, ${enc(uid, 'password', password)}, ${totp ? enc(uid, 'totp', JSON.stringify(totp)) : null}, ${enc(uid, 'card', cardId)}, ${maskEmail(email)}, ${maskCard(cardId)},
+      VALUES (${uid}, ${enc(uid, 'email', email)}, ${enc(uid, 'password', password)}, ${totp ? enc(uid, 'totp', JSON.stringify(totp)) : null}, ${cardId ? enc(uid, 'card', cardId) : null}, ${maskEmail(email)}, ${cardId ? maskCard(cardId) : null},
               ${enc(uid, 'token', r.token)}, ${new Date(r.expMs - 60_000)}, 'ok', 0, NULL, NOW(), ${r.step}, NULL, NULL, NULL, NULL)
       ON CONFLICT (owner_id) DO UPDATE SET email_enc = EXCLUDED.email_enc, password_enc = EXCLUDED.password_enc, totp_enc = EXCLUDED.totp_enc, card_id_enc = EXCLUDED.card_id_enc,
         email_hint = EXCLUDED.email_hint, card_hint = EXCLUDED.card_hint, token_enc = EXCLUDED.token_enc, token_exp = EXCLUDED.token_exp, state = 'ok', fail_count = 0, cooldown_until = NULL,

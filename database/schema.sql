@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS dropi_connections (
   email_enc TEXT NOT NULL,
   password_enc TEXT NOT NULL,
   totp_enc TEXT,                     -- NULL = modo «código a mano»
-  card_id_enc TEXT NOT NULL,
+  card_id_enc TEXT,                  -- NULL = conectada SIN tarjeta (es opcional: billetera y pedidos sí; el módulo «Dropi · Tarjeta» queda deshabilitado)
   email_hint VARCHAR(80),
   card_hint VARCHAR(24),
   token_enc TEXT,
@@ -152,6 +152,9 @@ CREATE TABLE IF NOT EXISTS dropi_connections (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- La tarjeta pasó a ser opcional (las bases creadas antes la tienen como NOT NULL). Idempotente.
+ALTER TABLE dropi_connections ALTER COLUMN card_id_enc DROP NOT NULL;
 
 -- Saldo real que informa Dropi: la fuente de verdad del «disponible».
 CREATE TABLE IF NOT EXISTS dropi_balances (

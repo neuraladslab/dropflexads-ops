@@ -40,8 +40,8 @@ function DialogoConectar({ onCerrar, onListo }) {
     e.preventDefault()
     if (!v.appPassword) { setError('Escribe tu contraseña de esta app.'); return }
     const auto = v.modo === 'auto'
-    if (!v.email || !v.password || !v.cardId || (auto ? !v.totp : v.otp.length !== 6)) {
-      setError(auto ? 'Completa el correo, la contraseña, la clave del autenticador y el ID de la tarjeta.' : 'Completa el correo, la contraseña, el ID de la tarjeta y el código de 6 dígitos de tu autenticador de Dropi.')
+    if (!v.email || !v.password || (auto ? !v.totp : v.otp.length !== 6)) {
+      setError(auto ? 'Completa el correo, la contraseña y la clave del autenticador.' : 'Completa el correo, la contraseña y el código de 6 dígitos de tu autenticador de Dropi.')
       return
     }
     setError(''); setEnviando(true)
@@ -78,7 +78,7 @@ function DialogoConectar({ onCerrar, onListo }) {
           {v.modo === 'otp'
             ? <div className="field"><label htmlFor="dr-otpnow">Código de tu autenticador de Dropi (el de ahora)</label><CodigoOtp id="dr-otpnow" etiqueta="Código de tu autenticador de Dropi" value={v.otp} onChange={(otp) => setV((p) => ({ ...p, otp }))} /><span className="muted" style={{ fontSize: 13, marginTop: 6, display: 'block' }}>6 dígitos. Se usa una sola vez para comprobar la conexión y no se guarda. Cambia cada 30 segundos: escríbelo y conecta enseguida.</span></div>
             : <Campo id="dr-totp" etiqueta="Clave del autenticador de Dropi" ayuda="La clave de texto que Dropi muestra junto al código QR al activar el autenticador («¿no puedes escanear el código?»)." type="password" autoComplete="off" maxLength={600} placeholder="Clave de texto (A–Z, 2–7) o enlace otpauth://" value={v.totp} onChange={set('totp')} />}
-          <Campo id="dr-card" etiqueta="ID de la tarjeta" ayuda="Aparece en la dirección de la API de movimientos de tu tarjeta: …/list-card-transactions/car_…/1/20" autoComplete="off" maxLength={60} placeholder="car_…" value={v.cardId} onChange={set('cardId')} />
+          <Campo id="dr-card" etiqueta="ID de la tarjeta (opcional)" ayuda="Aparece en la dirección de la API de movimientos de tu tarjeta: …/list-card-transactions/car_…/1/20. Si no usas la tarjeta de Dropi, déjalo vacío: igual se traen tu billetera y tus pedidos, y el módulo «Dropi · Tarjeta» queda deshabilitado." autoComplete="off" maxLength={60} placeholder="car_…" value={v.cardId} onChange={set('cardId')} />
           <hr style={{ border: 0, borderTop: '1px solid var(--line2)', width: '100%' }} />
           <Campo id="dr-app" etiqueta="Tu contraseña de esta app (para confirmar que eres tú)" type="password" autoComplete="current-password" maxLength={128} value={v.appPassword} onChange={set('appPassword')} />
           <Campo id="dr-appcode" etiqueta="Código de tu app autenticadora (solo si activaste la verificación en dos pasos aquí)" inputMode="numeric" autoComplete="one-time-code" maxLength={20} placeholder="123456" value={v.appCode} onChange={set('appCode')} />
@@ -126,7 +126,7 @@ export default function ConexionDropi() {
     panel = caja(<>
       <div style={{ minWidth: 260 }}>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}><b>Dropi</b>{st}</div>
-        <div className="muted" style={{ fontSize: 13.5, marginTop: 4 }}>Tarjeta {d.cardHint} · última sincronización {hace(d.lastSyncOkAt)}</div>
+        <div className="muted" style={{ fontSize: 13.5, marginTop: 4 }}>{d.cardHint ? `Tarjeta ${d.cardHint}` : 'Sin tarjeta'} · última sincronización {hace(d.lastSyncOkAt)}</div>
         {d.lastError && d.state !== 'ok' && <div style={{ fontSize: 13.5, color: 'var(--coral-ink)', marginTop: 2 }}>{d.lastError}</div>}
       </div>
       <span className="muted" style={{ fontSize: 13.5, maxWidth: 260 }}>Para traer datos usa <b>Sincronizar</b>, en la barra de arriba.</span>

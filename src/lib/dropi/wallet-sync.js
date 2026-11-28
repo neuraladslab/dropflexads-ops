@@ -6,7 +6,7 @@ import { parseWalletJson } from './parse/billetera.mjs'
 import { logActivity } from '@/lib/activity'
 import { PAGE_DELAY_MS } from './config.mjs'
 import { DropiError, dropiRequest, inesperado } from './client'
-import { walletPath } from './rutas.mjs'
+import { userIdOf, walletPath } from './rutas.mjs'
 import { getToken, recordReadFailure } from './session'
 import { syncWindow } from './sync'
 
@@ -14,7 +14,6 @@ const WALLET_PAGE = 20, MAX_WALLET_PAGES = 15, MAX_ROWS = 2000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const jitter = () => PAGE_DELAY_MS[0] + Math.random() * (PAGE_DELAY_MS[1] - PAGE_DELAY_MS[0])
 const EMPTY = /"objects"\s*:\s*\[\s*\]/
-const userIdOf = (jwt) => { try { const s = JSON.parse(Buffer.from(String(jwt).split('.')[1], 'base64url').toString('utf8')).sub; return /^\d{1,12}$/.test(String(s)) ? String(s) : '' } catch { return '' } }
 
 /** Guarda movimientos de la billetera ya leídos. Se reconocen por su id en Dropi: los nuevos se agregan y los que Dropi cambió se actualizan. → { inserted, updated, unchanged } */
 export async function importWalletRows(uid, rows, { batch = crypto.randomUUID() } = {}) {
@@ -65,11 +64,11 @@ export async function syncWalletRange(uid, token, from, to) {
 }
 
 /** → { ok, pages, read, inserted, unchanged, window, error? }. Nunca lanza por errores de Dropi. */
-export async function syncWalletMovements(uid, { ip = '', win: ventana = null } = {}) {
+export async function syncWalletMovements(uid, { ip = '', otp = '', win: ventana = null } = {}) {
   const win = ventana || await syncWindow(uid), rows = [], seen = new Set()
   let pages = 0, read = 0, skipped = 0
   try {
-    const token = await getToken(uid, { ip })
+    const token = await getToken(uid, { ip, otp }) // `otp` solo llega sin tarjeta: entonces la billetera es lo primero que inicia sesión
     const userId = userIdOf(token)
     if (!userId) throw new DropiError('unexpected', 'No pude identificar tu usuario de Dropi para leer la billetera. Vuelve a conectar la cuenta.')
     for (let start = 0, n = 0; n < MAX_WALLET_PAGES; start += WALLET_PAGE, n++) {
@@ -89,7 +88,7 @@ export async function syncWalletMovements(uid, { ip = '', win: ventana = null } 
     if (imp.inserted || imp.updated) await logActivity(uid, `Sincronizaste la billetera de Dropi: ${imp.inserted} movimientos nuevos` + (imp.updated ? `, ${imp.updated} actualizados` : ''))
     return { ok: true, pages, read, skipped, inserted: imp.inserted, updated: imp.updated, unchanged: imp.unchanged, window: win }
   } catch (e) {
-    if (e instanceof DropiError) { await recordReadFailure(uid, e); return { ok: false, pages, read, inserted: 0, window: win, error: { code: e.code, message: e.message } } }
+    if (e instanceof DropiError) { await recordReadFailure(uid, e); return { ok: false, pages, read, inserted: 0, window: win, error: { code: e.code, message: e.message, seconds: e.seconds || 0 } } }
     console.error('[dropi] billetera', e && (e.code || e.name))
     return { ok: false, pages, read, inserted: 0, window: win, error: { code: 'unexpected', message: 'No se pudo sincronizar la billetera.' } }
   }
