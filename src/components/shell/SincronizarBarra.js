@@ -44,8 +44,10 @@ function ResumenDropi({ r }) {
     <div className="tint ok">
       <b style={{ color: 'var(--jade-ink)' }}>Dropi listo</b>
       <ul className="sb-lista">
-        <li>Tarjeta: {r.inserted ?? 0} movimientos nuevos{r.updated ? ` · ${r.updated} actualizados` : ''}</li>
-        <li>Saldo de la tarjeta: {r.balance && r.balance.ok ? cop(r.balance.amount) : '—'}</li>
+        {r.sinTarjeta ? <li>Tarjeta: no configurada (se omite)</li> : <>
+          <li>Tarjeta: {r.inserted ?? 0} movimientos nuevos{r.updated ? ` · ${r.updated} actualizados` : ''}</li>
+          <li>Saldo de la tarjeta: {r.balance && r.balance.ok ? cop(r.balance.amount) : '—'}</li>
+        </>}
         <li>Billetera: {r.wallet && r.wallet.ok !== false ? `${r.wallet.inserted ?? 0} movimientos nuevos` : '—'}</li>
         <li>Pedidos: {r.orders && r.orders.ok ? `${r.orders.read} leídos · ${r.orders.inserted} nuevos · ${r.orders.updated} actualizados` : '—'}</li>
       </ul>
@@ -161,7 +163,7 @@ export default function SincronizarBarra() {
 
               <section className="sb-src" aria-label="Dropi">
                 <div className="sb-h"><b>Dropi</b><Chip tono={e1.tono}>{e1.texto}</Chip></div>
-                <div className="muted" style={{ fontSize: 12.5 }}>{dropi && dropi.connected ? <>Tarjeta {dropi.cardHint} · última vez {hace(dropi.lastSyncOkAt)}</> : <>Conéctalo en <Link href="/cuentas" className="link" onClick={() => setAbierto(false)}>Mis cuentas</Link>.</>}</div>
+                <div className="muted" style={{ fontSize: 12.5 }}>{dropi && dropi.connected ? <>{dropi.cardHint ? `Tarjeta ${dropi.cardHint}` : 'Sin tarjeta'} · última vez {hace(dropi.lastSyncOkAt)}</> : <>Conéctalo en <Link href="/cuentas" className="link" onClick={() => setAbierto(false)}>Mis cuentas</Link>.</>}</div>
                 {dropi && dropi.lastError && dropi.state !== 'ok' && <div style={{ fontSize: 12.5, color: 'var(--coral-ink)' }}>{dropi.lastError}</div>}
                 {necesitaCodigo && dropiListo && (
                   <div className="field" style={{ margin: '8px 0 0' }}>

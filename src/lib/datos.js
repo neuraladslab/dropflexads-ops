@@ -49,6 +49,8 @@ async function _datosTarjeta(uid, m) {
   const mov = rows.filter((r) => !r.ignored).map((r) => ({ id: String(r.id), fecha: r.d, tipo: r.kind === 'refund' ? 'abono' : 'cargo', estado: r.status === 'approved' ? 'aprobado' : 'rechazado', monto: r.amount, refPago: r.pay_ref, cobroManualId: r.manual_charge_id ? String(r.manual_charge_id) : null }))
   const ch = cobros.map((c) => ({ id: String(c.id), fecha: c.d, refPago: c.payment_ref, monto: c.amount, estado: c.status === 'paid' ? 'pagado' : c.status === 'failed' ? 'fallido' : 'pendiente' }))
   const r = cruzar(mov, ch)
+  // Sin tarjeta configurada (es opcional) no hay contra qué cruzar los cobros de Meta: no se reportan como «no aparecen en la tarjeta» (serían todos).
+  if ((await moduloTarjeta(uid, m)).sinTarjeta) r.cobrosSinTarjeta = []
   const meta = new Set(r.meta.map((m) => m.id)), rep = new Set(r.repetidos.map((m) => m.id)), porMonto = new Set(r.porMonto.map((m) => m.id))
   const lista = rows.map((x) => {
     const id = String(x.id)
@@ -66,6 +68,20 @@ async function _datosTarjeta(uid, m) {
     totales: { recargas: suma((x) => x.clase === 'recarga'), meta: r.totalMeta, otros: r.totalOtros, rechazados: lista.filter((x) => x.clase === 'rechazado').length, ignorados: lista.filter((x) => x.clase === 'ignorado').length, repetidos: r.repetidos.length },
   }
 }
+
+/**
+ * ¿Está activo el módulo «Dropi · Tarjeta»? La tarjeta es OPCIONAL al conectar Dropi: si se conectó SIN su ID, el módulo queda deshabilitado, salvo que
+ * ya haya movimientos de tarjeta guardados (de antes, o importados a mano): esos cuentan en la contabilidad y deben poder verse.
+ * Sin conexión de Dropi el módulo sigue activo (ahí se ofrece conectar). → { activo, sinTarjeta }
+ */
+export const moduloTarjeta = (uid, m = new Map()) => memo(m, 'moduloTarjeta', async () => {
+  const [[con], [hay]] = await Promise.all([
+    sql`SELECT (card_id_enc IS NULL) AS sin FROM dropi_connections WHERE owner_id = ${uid}`,
+    sql`SELECT 1 AS x FROM card_transactions WHERE owner_id = ${uid} LIMIT 1`,
+  ])
+  const sinTarjeta = !!(con && con.sin)
+  return { activo: !sinTarjeta || !!hay, sinTarjeta }
+})
 
 /** La tarjeta virtual de Dropi: saldo que informa Dropi (con su hora), últimos 4 dígitos o pista del ID, y el estado de la conexión. */
 export const datosTarjetaDropi = (uid, m = new Map()) => memo(m, 'tarjetaDropi', () => _datosTarjetaDropi(uid, m))
@@ -211,14 +227,17 @@ export async function datosHerramientas(uid) {
 
 /** Todo lo que necesita el Dashboard, con las mismas funciones (y por tanto las mismas cifras) que las demás pantallas. */
 export async function datosDashboard(uid, m = new Map()) {
-  const [g, p, caja, t, [c], cortes] = await Promise.all([
+  const [g, p, caja, t, [c], cortes, [cm], mt] = await Promise.all([
     datosGananciaPorDia(uid, m), datosPedidos(uid, m), datosCaja(uid, m), datosTarjeta(uid, m),
     conexionDropi(uid, m).catch(() => [null]), datosCortes(uid, m),
+    conexionMeta(uid, m).catch(() => [null]), moduloTarjeta(uid, m),
   ])
   const horas = c && c.last_sync_ok_at ? (Date.now() - new Date(c.last_sync_ok_at).getTime()) / 3600e3 : null
   const aviso = []
   if (!c) aviso.push({ tono: 'blue', texto: 'Conecta Dropi para traer tus movimientos y pedidos.', href: '/cuentas', ir: 'Conectar Dropi' })
   else if (horas == null || horas > 24) aviso.push({ tono: 'warn', texto: horas == null ? 'Aún no has sincronizado Dropi.' : `Tus datos de Dropi tienen ${Math.round(horas)} horas.`, href: '/cuentas', ir: 'Sincronizar' })
+  // Sin tarjeta y sin Meta no hay de dónde sacar la publicidad: quedaría en $0 y la ganancia se vería mayor de lo que es.
+  if (mt.sinTarjeta && !cm) aviso.push({ tono: 'warn', texto: 'Conectaste Dropi sin tarjeta y no tienes Meta conectado: la publicidad no se está contando y la ganancia se ve mayor de lo real.', href: '/configuracion', ir: 'Conectar Meta' })
   if (t.totales.repetidos > 0) aviso.push({ tono: 'bad', texto: `${t.totales.repetidos} ${t.totales.repetidos === 1 ? 'cargo repite' : 'cargos repiten'} la referencia de un cobro de Meta: posible cobro doble.`, href: '/cuentas/dropi-tarjeta', ir: 'Ver cargos' })
   if (t.cobrosSinTarjeta.length > 0) aviso.push({ tono: 'warn', texto: `${t.cobrosSinTarjeta.length} ${t.cobrosSinTarjeta.length === 1 ? 'cobro de Meta no aparece' : 'cobros de Meta no aparecen'} en tu tarjeta.`, href: '/cuentas/dropi-tarjeta', ir: 'Revisar' })
   if ((p.cuenta.sin_pagar || 0) > 0) aviso.push({ tono: 'warn', texto: `${p.cuenta.sin_pagar} ${p.cuenta.sin_pagar === 1 ? 'pedido entregado que Dropi aún no te paga' : 'pedidos entregados que Dropi aún no te paga'}.`, href: '/contabilidad/recuperacion', ir: 'Ver pedidos' })

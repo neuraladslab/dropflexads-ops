@@ -16,6 +16,9 @@ export const RUTAS_PERMITIDAS = [
 ]
 export const rutaPermitida = (path) => RUTAS_PERMITIDAS.some((re) => re.test(path))
 
+/** ID de usuario de Dropi que viene dentro del token (campo `sub`), o '' si no se puede leer. Hace falta para pedir la billetera y los pedidos. */
+export const userIdOf = (jwt) => { try { const s = JSON.parse(Buffer.from(String(jwt).split('.')[1], 'base64url').toString('utf8')).sub; return /^\d{1,12}$/.test(String(s)) ? String(s) : '' } catch { return '' } }
+
 /** Billetera de Dropi (historywallet). */
 export const walletPath = ({ userId, start, from, until, size = 20 }) =>
   `/api/historywallet?orderBy=id&orderDirection=desc&result_number=${size}&start=${start}&textToSearch=&type=null&id=null&identification_code=null&user_id=${userId}&from=${from}&until=${until}&wallet_id=0`

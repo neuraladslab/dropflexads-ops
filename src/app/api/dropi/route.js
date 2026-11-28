@@ -32,7 +32,7 @@ export const GET = guard(async (_request, _ctx, session) => {
   if (!c) return ok({ connected: false, opFrom, ...ventana })
   const left = c.cooldown_until ? Math.max(0, Math.ceil((new Date(c.cooldown_until).getTime() - Date.now()) / 1000)) : 0
   return ok({
-    opFrom, ...ventana, connected: true, emailHint: c.email_hint, cardHint: c.card_hint, state: c.state, cooldownSeconds: left,
+    opFrom, ...ventana, connected: true, emailHint: c.email_hint, cardHint: c.card_hint, hasCard: !!c.card_hint, state: c.state, cooldownSeconds: left,
     lastSyncAt: c.last_sync_at ? new Date(c.last_sync_at).getTime() : null, lastSyncOkAt: c.last_sync_ok_at ? new Date(c.last_sync_ok_at).getTime() : null,
     lastError: c.last_error || null, sessionActive: !!c.session_ok,
     // «otp»: no se guarda la clave del autenticador y, sin sesión activa, la persona escribe el código al sincronizar; «auto»: se genera solo.
@@ -43,7 +43,7 @@ export const GET = guard(async (_request, _ctx, session) => {
 
 /**
  * POST {action}
- *  · connect {appPassword, appCode?, email, password, cardId, otp | totp} → login de prueba en Dropi; guarda todo CIFRADO solo si funciona.
+ *  · connect {appPassword, appCode?, email, password, cardId?, otp | totp} → login de prueba en Dropi; guarda todo CIFRADO solo si funciona.
  *      `otp` = código de 6 dígitos de ahora (modo «código a mano»: NO se guarda la clave del autenticador); `totp` = clave del autenticador (modo automático).
  *  · sync {otp?, historico?, from?, to?}                            → incremental (lo nuevo); `historico` = desde el inicio de la operación; `from`/`to` = un día o un rango.
  *      `otp` solo hace falta cuando no hay sesión activa y la cuenta está en modo «código a mano»; no se guarda en ningún sitio.
@@ -57,6 +57,10 @@ export const POST = guard(async (request, _ctx, session) => {
 
   if (action === 'sync' || action === 'reset_card') {
     if (!(await inicioConfigurado(uid))) return bad(SIN_INICIO, 409, 'sin_inicio')
+    if (action === 'reset_card') {
+      const [c] = await sql`SELECT (card_id_enc IS NULL) AS sin FROM dropi_connections WHERE owner_id = ${uid}`
+      if (c && c.sin) return bad('Conectaste Dropi sin tarjeta: no hay movimientos de tarjeta que reiniciar.', 409, 'sin_tarjeta')
+    }
     // Tope por hora además del intervalo mínimo de la propia sincronización.
     const key = throttleKey('dropisync', String(uid))
     const wait = await lockedSeconds([key])
@@ -84,7 +88,8 @@ export const POST = guard(async (request, _ctx, session) => {
     const cardId = typeof b.cardId === 'string' ? b.cardId.trim() : ''
     if (!/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email) || email.length > 254) return bad('El correo de Dropi no es válido.')
     if (!password || password.length > 128) return bad('Escribe la contraseña de Dropi.')
-    if (!CARD_ID_RE.test(cardId)) return bad('El ID de la tarjeta debe verse como «car_…» (cópialo de la dirección de la API de movimientos).')
+    // La tarjeta es OPCIONAL: vacía = se conecta sin tarjeta (billetera y pedidos sí; el módulo «Dropi · Tarjeta» queda deshabilitado).
+    if (cardId && !CARD_ID_RE.test(cardId)) return bad('El ID de la tarjeta debe verse como «car_…» (cópialo de la dirección de la API de movimientos), o déjalo vacío si no usas la tarjeta.')
     // Con clave del autenticador → modo automático. Sin ella → modo «código a mano»: hace falta el código de 6 dígitos de ahora.
     const hasKey = typeof b.totp === 'string' && b.totp.trim() !== ''
     const otp = typeof b.otp === 'string' ? b.otp.replace(/\s+/g, '') : ''
